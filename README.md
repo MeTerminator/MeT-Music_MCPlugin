@@ -6,7 +6,7 @@
 
 ![效果展示](.github/images/img1.png)
 
-- **搜索与点歌**：通过指令搜索歌曲、按 MID 添加到播放队列
+- **搜索与点歌**：支持 QQ 音乐和网易云音乐，按 QQ MID / 网易云歌曲 ID 添加到共享队列
 - **歌词与进度**：使用 BossBar 为全体在线玩家实时显示歌词与播放进度
 - **歌单浏览与播放**：按歌单 TID 查看歌曲，支持按序号播放
 - **播放控制**：继续/暂停、下一首、清空队列、设置播放进度
@@ -35,19 +35,23 @@
 
 - **帮助**
   - `/mmusic` 或 `/mmusic help` 或 `/mmusic 帮助`
-- **按 MID 播放并入队**
-  - `/mmusic playmid <mid>`
+- **指定平台播放并入队**
+  - `/mmusic qq playmid <mid>`
+  - `/mmusic netease playid <id>`
 - **搜索歌曲**
-  - `/mmusic search <关键字> [页码]`
+  - `/mmusic qq search <关键字> [页码]`
+  - `/mmusic netease search <关键字> [页码]`
   - 每页显示 10 条结果，可点击歌曲直接添加至共享播放队列
   - 多词关键字可直接使用空格分隔；仅最后一个参数在关键字后且为整数时才作为页码
 - **播放搜索结果中的序号**
-  - `/mmusic playsearch <序号>`（使用该玩家最近查看的搜索结果页及页面中显示的序号）
+  - `/mmusic playsearch <序号>`（使用该玩家最近成功显示的搜索结果页及页面中显示的序号，自动沿用该页的平台）
 - **查看歌单**
-  - `/mmusic songlist <tid> [页码]`
+  - `/mmusic qq songlist <tid> [页码]`
+  - `/mmusic netease songlist <id> [页码]`
   - 每页显示 10 首歌曲
 - **播放歌单中的指定序号**
-  - `/mmusic playsonglist <tid> <序号>`
+  - `/mmusic qq playsonglist <tid> <序号>`
+  - `/mmusic netease playsonglist <id> <序号>`
 - **查看共享播放队列**
   - `/mmusic playlist [页码]`
 - **播放控制**
@@ -61,7 +65,9 @@
   - `/mmusic setbossbar` 切换歌词 BossBar 显示状态（对自己）
   - `/mmusic sid` 查看并点击复制当前 SID，或点击打开播放器链接
 
-Tab 补全：对一级子命令提供补全，并对部分参数给予提示。
+Tab 补全：提供一级命令和对应平台子命令，按输入前缀过滤。
+
+搜索、歌单和直接点歌必须指定 `qq` 或 `netease`；旧的无平台命令会提示新用法。播放、暂停、下一首等控制命令保持不变，作用于全服混合队列。相同平台、相同 ID 不重复入队，不同平台的同名 ID 可以共存。暂停时使用 `setseek` 保持暂停。
 
 ## 配置
 - 路径：`plugins/MeT-Music/config.yml`
@@ -74,22 +80,27 @@ Tab 补全：对一级子命令提供补全，并对部分参数给予提示。
 
 ## 外部接口与隐私说明
 插件会访问以下接口（域名 `https://music.met6.top:444`）：
-- 获取歌曲地址、信息与时长：`/api/web/song/url/v1?id=<mid>&level=hq`
-- 获取歌词（LRC）：`/api/v1/lrc?mid=<mid>`
-- 搜索：`/api/web/cloudsearch?keywords=<encoded>&limit=<n>&offset=<n>&type=1`
-- 歌单详情与曲目：`/api/web/playlist/detail?id=<tid>`、`/api/web/playlist/track/all?id=<tid>&limit=<n>&offset=0`
+- 获取歌曲地址、信息与时长：`/api/web/song/url/v1?id=<id>&level=<level>&platform=<platform>`
+- 获取歌词（LRC）：`/api/v1/lrc?mid=<id>&platform=<platform>`
+- 搜索：`/api/web/cloudsearch?keywords=<encoded>&limit=<n>&offset=<n>&type=1&platform=<platform>`
+- 歌单详情与曲目：`/api/web/playlist/detail?id=<id>&platform=<platform>`、`/api/web/playlist/track/all?id=<id>&limit=<n>&offset=<n>&platform=<platform>`
 - 播放状态上报：`/api/v1/collect/feedback/mcplugin`
+
+其中 `platform` 为 `qq` / `netease`，请求音质分别为 `hq` / `exhigh`。歌单曲目按最多 100 首分批读取，页面仍显示 10 首。不可播放（空 URL）或无有效时长的歌曲不会加入队列，名称、专辑和歌手为空时使用占位文字。本地音乐的字符串 ID 和相对地址也可处理。
 
 上报字段示例（见 `ApiClient.reportPlaybackStatus()`）：
 - `event`：play/pause/progress
 - `sessionId`：服务器匿名会话 ID（来自 `config.yml` 的 `sid`）
 - `userId`：当前固定为 `null`
-- `songMid`：歌曲 MID
+- `songMid`：QQ MID 或网易云歌曲 ID 字符串
+- `songSource`：`qqmusic` / `netease`
 - `status`：播放状态布尔值
 - `currentTime`：当前进度（秒）
 - `systemTime`：系统时间戳
 
-开始播放、继续播放、暂停和跳转进度时会立即上报相应状态；播放期间约每 10 秒上报一次 `progress`。
+开始播放、继续播放、暂停和跳转进度时会立即提交上报；播放期间约每 10 秒上报一次 `progress`。清空队列、队列结束和插件关闭时会发送当前歌曲的暂停状态。网络上报按顺序执行，设置连接和读取超时；关闭插件时最多等待 5 秒完成待发送上报。
+
+网易云同步播放需要已部署支持 `songSource=netease` 的后端及网页播放器；接口返回空播放地址时通常是资源不可用或上游权限限制，插件会提示点歌失败。
 
 如需停用上报或更换接口，请修改源码常量并自行构建。
 
@@ -100,6 +111,8 @@ Tab 补全：对一级子命令提供补全，并对部分参数给予提示。
   ```bash
   ./gradlew build
   ```
+  `build` 包含回归测试；单独运行测试可使用 `./gradlew test`。测试使用本地模拟 HTTP 接口和 Bukkit mock，不上报线上播放状态。
+
   产物位于 `build/libs/*.jar`
 
 - **本地测试运行**（需准备 Paper 服务端）
@@ -144,7 +157,7 @@ Tab 补全：对一级子命令提供补全，并对部分参数给予提示。
 ## 已知限制
 - 不在客户端播放真实音频，仅基于歌词时间轴与 BossBar 做可视化。
 - 需要外网访问 `music.met6.top:444`。
-- 播放队列为全服共享队列；相同 `mid` 不会重复入队。
+- 播放队列为全服共享的双平台队列；相同平台、相同歌曲 ID 不会重复入队。
 - `playsearch` 仅使用该玩家最近查看的搜索结果页，序号与页面中显示的全局序号一致。
 - 歌单首次读取时会一次获取全部歌曲并缓存在内存中；插件运行期间不会自动刷新该歌单缓存。
 

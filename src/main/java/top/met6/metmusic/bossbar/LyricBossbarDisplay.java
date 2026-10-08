@@ -109,7 +109,8 @@ public class LyricBossbarDisplay {
             }
         }
 
-        double progress = (double) currentTimeMillis / songData.getDurationMillis();
+        double progress = songData.getDurationMillis() > 0
+                ? (double) currentTimeMillis / songData.getDurationMillis() : 0;
         if (progress > 1.0) {
             progress = 1.0;
         } else if (progress < 0.0) {
@@ -125,6 +126,7 @@ public class LyricBossbarDisplay {
     }
 
     public void stopDisplay() {
+        currentSong = null;
         if (globalBossbarTask != null) {
             globalBossbarTask.cancel();
             globalBossbarTask = null;

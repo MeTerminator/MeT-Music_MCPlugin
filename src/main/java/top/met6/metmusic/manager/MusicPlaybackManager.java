@@ -1,11 +1,11 @@
 package top.met6.metmusic.manager;
 
 import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import top.met6.metmusic.MetMusicPlugin;
 import top.met6.metmusic.api.ApiClient;
 import top.met6.metmusic.bossbar.LyricBossbarDisplay;
+import top.met6.metmusic.data.MusicPlatform;
 import top.met6.metmusic.data.SongData;
 import top.met6.metmusic.data.SongInfo;
 
@@ -13,15 +13,15 @@ import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 
+// Queue and Bukkit state are accessed only on the server thread; HTTP runs in ApiClient/commands.
 public class MusicPlaybackManager {
-
     private final MetMusicPlugin plugin;
     private final ApiClient apiClient;
     private final LyricBossbarDisplay bossbarDisplay;
-
     private final LinkedList<SongData> playlist = new LinkedList<>();
     private SongData currentSong;
     private BukkitTask reportTask;
+    private boolean playing;
 
     public MusicPlaybackManager(MetMusicPlugin plugin, ApiClient apiClient) {
         this.plugin = plugin;
@@ -29,143 +29,77 @@ public class MusicPlaybackManager {
         this.bossbarDisplay = plugin.getBossbarDisplay();
     }
 
-    public SongData addSongToPlaylist(String playerName, String mid) {
-        // 检查歌曲是否已存在于播放队列，如果存在则不重复添加
-        if (playlist.stream().anyMatch(song -> song.getMid().equals(mid))) {
-            // 可以选择在这里发送消息通知玩家
-            Bukkit.getPlayer(playerName).sendMessage("§e歌曲已在播放队列中，不会重复添加。");
+    public SongData addSongToPlaylist(String playerName, MusicPlatform platform, String id, SongInfo info) {
+        if (info == null || playlist.stream().anyMatch(song -> song.getPlatform() == platform && song.getMid().equals(id))) {
             return null;
         }
+        SongData song = new SongData(platform, id, info.getSongUrl(), info.getLrcLines(), info.getDurationMillis(),
+                info.getTitle(), info.getSingers(), info.getAlbumName(), playerName);
+        playlist.addLast(song);
+        return song;
+    }
 
-        SongInfo songInfo = apiClient.getSongInfo(mid);
-        if (songInfo == null) {
-            return null;
+    private void report(boolean status, String event) {
+        if (currentSong != null) {
+            apiClient.reportPlaybackStatus(plugin.getPluginConfig().getSessionId(), currentSong.getPlatform(),
+                    currentSong.getMid(), status, currentSong.getCurrentTime() / 1000, event);
         }
-
-        SongData newSong = new SongData(mid, songInfo.getSongUrl(), songInfo.getLrcLines(), songInfo.getDurationMillis(), songInfo.getTitle(), songInfo.getSingers(), songInfo.getAlbumName(), playerName);
-        playlist.addLast(newSong);
-        return newSong;
     }
 
     public void checkAndStartPlayback() {
-        if (currentSong == null && !playlist.isEmpty()) {
-            startPlayback();
-        }
+        if (currentSong == null && !playlist.isEmpty()) startPlayback();
     }
 
     private void startPlayback() {
-        if (playlist.isEmpty()) {
-            return;
-        }
+        if (playlist.isEmpty()) return;
+        currentSong = playlist.getFirst();
+        currentSong.setCurrentTime(0);
+        Bukkit.broadcastMessage("§a正在播放歌曲: §e" + currentSong.getFormattedTitle()
+                + " §7[" + currentSong.getPlatform().getDisplayName() + "] (由 " + currentSong.getPlayerName() + " 添加)");
+        resume();
+    }
 
-        this.currentSong = playlist.getFirst();
-        Bukkit.broadcastMessage("§a正在播放歌曲: §e" + currentSong.getFormattedTitle() + " §7(由 " + currentSong.getPlayerName() + " 播放)");
-
-        apiClient.reportPlaybackStatus(currentSong.getMid(), true, 0, "play");
-
-        if (reportTask != null) {
-            reportTask.cancel();
-        }
-
-        reportTask = Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, () -> {
-            if (currentSong != null) {
-                long currentTime = currentSong.getCurrentTime() / 1000;
-                apiClient.reportPlaybackStatus(currentSong.getMid(), true, currentTime, "progress");
-                if (currentSong.getCurrentTime() >= currentSong.getDurationMillis()) {
-                    Bukkit.getScheduler().runTask(plugin, () -> playNextSong(false));
-                }
-            }
-        }, 20 * 10, 20 * 10);
-
+    private void resume() {
+        playing = true;
+        report(true, "play");
         bossbarDisplay.startDisplay(currentSong);
+        if (reportTask != null) reportTask.cancel();
+        reportTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (currentSong != null && playing) report(true, "progress");
+        }, 20 * 10, 20 * 10);
     }
 
     public void play(String playerName) {
         if (currentSong != null) {
             Bukkit.broadcastMessage("§a音乐继续播放: §e" + currentSong.getFormattedTitle() + " §7(由 " + playerName + " 继续)");
-
-            apiClient.reportPlaybackStatus(currentSong.getMid(), true, currentSong.getCurrentTime() / 1000, "play");
-
-            bossbarDisplay.startDisplay(currentSong);
-
-            if (reportTask != null) {
-                reportTask.cancel();
-            }
-            reportTask = Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, () -> {
-                if (currentSong != null) {
-                    long currentTime = currentSong.getCurrentTime() / 1000;
-                    apiClient.reportPlaybackStatus(currentSong.getMid(), true, currentTime, "progress");
-                    if (currentSong.getCurrentTime() >= currentSong.getDurationMillis()) {
-                        Bukkit.getScheduler().runTask(plugin, () -> playNextSong(false));
-                    }
-                }
-            }, 20 * 10, 20 * 10);
-        } else if (!playlist.isEmpty()) {
-            startPlayback();
-        } else {
-            Bukkit.broadcastMessage("§c当前没有可播放的音乐。");
-        }
-    }
-
-    public void play() {
-        play("系统");
+            resume();
+        } else if (!playlist.isEmpty()) startPlayback();
+        else Bukkit.broadcastMessage("§c当前没有可播放的音乐。");
     }
 
     public void pause(String playerName) {
-        if (currentSong != null) {
-            Bukkit.broadcastMessage("§e音乐已暂停: §e" + currentSong.getTitle() + " §7(由 " + playerName + " 暂停)");
-
-            apiClient.reportPlaybackStatus(currentSong.getMid(), false, currentSong.getCurrentTime() / 1000, "pause");
-
-            bossbarDisplay.stopDisplay();
-
-            if (reportTask != null) {
-                reportTask.cancel();
-                reportTask = null;
-            }
-        } else {
+        if (currentSong == null) {
             Bukkit.broadcastMessage("§c当前没有可暂停的音乐。");
+            return;
         }
+        playing = false;
+        report(false, "pause");
+        bossbarDisplay.stopDisplay();
+        if (reportTask != null) {
+            reportTask.cancel();
+            reportTask = null;
+        }
+        Bukkit.broadcastMessage("§e音乐已暂停: §e" + currentSong.getTitle() + " §7(由 " + playerName + " 暂停)");
     }
 
     public void playNextSong(boolean fromCommand) {
-        if (currentSong != null) {
-            // 移除当前歌曲
-            playlist.remove(currentSong);
-        }
-
+        if (currentSong != null) playlist.remove(currentSong);
         if (playlist.isEmpty()) {
             stopMusic();
-            if (fromCommand) {
-                Bukkit.broadcastMessage("§e播放队列为空，无法播放下一首。");
-            } else {
-                Bukkit.broadcastMessage("§e播放队列已结束。");
-            }
+            Bukkit.broadcastMessage(fromCommand ? "§e播放队列为空，无法播放下一首。" : "§e播放队列已结束。");
             return;
         }
-
-        this.currentSong = playlist.getFirst();
-        Bukkit.broadcastMessage("§a正在播放下一首: §e" + currentSong.getFormattedTitle() + " §7(由 " + currentSong.getPlayerName() + " 添加)");
-
-        currentSong.setCurrentTime(0);
-
-        apiClient.reportPlaybackStatus(currentSong.getMid(), true, 0, "play");
-
-        if (reportTask != null) {
-            reportTask.cancel();
-        }
-
-        reportTask = Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, () -> {
-            if (currentSong != null) {
-                long currentTime = currentSong.getCurrentTime() / 1000;
-                apiClient.reportPlaybackStatus(currentSong.getMid(), true, currentTime, "progress");
-                if (currentSong.getCurrentTime() >= currentSong.getDurationMillis()) {
-                    Bukkit.getScheduler().runTask(plugin, () -> playNextSong(false));
-                }
-            }
-        }, 20 * 10, 20 * 10);
-
-        bossbarDisplay.startDisplay(currentSong);
+        startPlayback();
     }
 
     public void clearPlaylist(String playerName) {
@@ -173,25 +107,18 @@ public class MusicPlaybackManager {
             Bukkit.broadcastMessage("§e播放队列已为空，无需清空。");
             return;
         }
-
         stopMusic();
         playlist.clear();
         Bukkit.broadcastMessage("§a播放队列已被 " + playerName + " 清空。");
     }
 
     public void setSeek(int seconds) {
-        if (currentSong != null) {
-            long seekTimeMillis = (long) seconds * 1000;
-            Bukkit.broadcastMessage("§a设置播放进度到: §e" + seconds + " 秒");
-
-            currentSong.setCurrentTime(seekTimeMillis);
-
-            apiClient.reportPlaybackStatus(currentSong.getMid(), true, seconds, "play");
-
-            bossbarDisplay.startDisplay(currentSong);
-        } else {
-            Bukkit.broadcastMessage("§c当前没有播放音乐，无法设置进度。");
-        }
+        if (currentSong == null) return;
+        currentSong.setCurrentTime((long) seconds * 1000);
+        Bukkit.broadcastMessage("§a设置播放进度到: §e" + seconds + " 秒");
+        // Seeking while paused keeps both Minecraft and the web player paused.
+        report(playing, playing ? "play" : "pause");
+        if (playing) bossbarDisplay.startDisplay(currentSong);
     }
 
     public void stopMusic() {
@@ -199,15 +126,13 @@ public class MusicPlaybackManager {
             reportTask.cancel();
             reportTask = null;
         }
+        report(false, "pause");
+        playing = false;
         currentSong = null;
         bossbarDisplay.stopDisplay();
     }
 
-    public SongData getCurrentSong() {
-        return currentSong;
-    }
-
-    public List<SongData> getPlaylist() {
-        return new ArrayList<>(playlist);
-    }
+    public SongData getCurrentSong() { return currentSong; }
+    public boolean isPlaying() { return playing; }
+    public List<SongData> getPlaylist() { return new ArrayList<>(playlist); }
 }

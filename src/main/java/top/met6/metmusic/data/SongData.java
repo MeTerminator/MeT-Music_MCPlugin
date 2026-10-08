@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 public class SongData {
+    private final MusicPlatform platform;
     private final String mid;
     private final String url;
     private final List<LrcLine> lrcLines;
@@ -15,7 +16,8 @@ public class SongData {
     private long currentTime = 0;
 
     // 修改构造函数以接受 playerName 参数
-    public SongData(String mid, String url, List<LrcLine> lrcLines, long durationMillis, String title, List<String> singers, String albumName, String playerName) {
+    public SongData(MusicPlatform platform, String mid, String url, List<LrcLine> lrcLines, long durationMillis, String title, List<String> singers, String albumName, String playerName) {
+        this.platform = platform;
         this.mid = mid;
         this.url = url;
         this.lrcLines = lrcLines;
@@ -25,6 +27,8 @@ public class SongData {
         this.albumName = albumName;
         this.playerName = playerName; // 初始化新增字段
     }
+
+    public MusicPlatform getPlatform() { return platform; }
 
     public String getMid() {
         return mid;

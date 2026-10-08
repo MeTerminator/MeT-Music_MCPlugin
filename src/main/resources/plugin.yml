@@ -1,9 +1,9 @@
 name: MeT-Music
-version: 1.5
+version: ${version}
 main: top.met6.metmusic.MetMusicPlugin
 api-version: 1.16
 commands:
   mmusic:
     description: MeT-Music 点歌插件命令
-    usage: /<command> [帮助|playmid <mid>|...]
+    usage: /<command> [help|qq|netease|playsearch|play|pause|next|clear|...]
     aliases: [music]

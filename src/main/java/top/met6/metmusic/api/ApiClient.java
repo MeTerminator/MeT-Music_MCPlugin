@@ -1,330 +1,264 @@
 package top.met6.metmusic.api;
 
-import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import top.met6.metmusic.MetMusicPlugin;
 import top.met6.metmusic.data.LrcLine;
+import top.met6.metmusic.data.MusicPlatform;
 import top.met6.metmusic.data.PlaylistSong;
-import top.met6.metmusic.data.SongInfo;
-import top.met6.metmusic.data.SearchResult;
 import top.met6.metmusic.data.SearchPage;
+import top.met6.metmusic.data.SearchResult;
+import top.met6.metmusic.data.SongInfo;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
+import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 public class ApiClient {
-
-    private static final String USER_AGENT = "MeT-Music_MCPlugin";
-    private static final String REPORT_URL = "https://music.met6.top:444/api/v1/collect/feedback/mcplugin";
-    private static final String SONG_URL_API = "https://music.met6.top:444/api/web/song/url/v1?id=%s&level=hq";
-    private static final String LYRIC_API = "https://music.met6.top:444/api/v1/lrc?mid=%s";
-    private static final String SEARCH_API = "https://music.met6.top:444/api/web/cloudsearch?keywords=%s&limit=%d&offset=%d&type=1";
-    private static final String PLAYLIST_DETAIL_API = "https://music.met6.top:444/api/web/playlist/detail?id=%s";
-    private static final String PLAYLIST_TRACKS_API = "https://music.met6.top:444/api/web/playlist/track/all?id=%s&limit=%d&offset=%d";
-    private final Map<String, List<PlaylistSong>> playlistCache = new ConcurrentHashMap<>();
-    private final Map<String, Integer> playlistTotalCountCache = new ConcurrentHashMap<>();
-    private final Gson gson = new Gson();
+    private static final String API_ROOT = "https://music.met6.top:444";
+    private static final int PLAYLIST_BATCH_SIZE = 100;
+    private static final Pattern LRC_TIMESTAMP = Pattern.compile("\\[(\\d+):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
+    private final String apiRoot;
     private final Logger logger;
-    private final Pattern lrcPattern = Pattern.compile("\\[(\\d{2}):(\\d{2})\\.(\\d{2,3})\\](.*)");
-
-    private final Map<String, SongInfo> songInfoCache = new ConcurrentHashMap<>();
+    // Serialize reports so a delayed progress request cannot overtake a pause or next-song event.
+    private final ExecutorService reports = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "MeT-Music-feedback");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final Map<String, List<PlaylistSong>> playlistCache = new ConcurrentHashMap<>();
     private final Map<String, List<LrcLine>> lyricCache = new ConcurrentHashMap<>();
 
-    public ApiClient(Logger logger) {
+    public ApiClient(Logger logger) { this(logger, API_ROOT); }
+
+    public ApiClient(Logger logger, String apiRoot) {
         this.logger = logger;
+        this.apiRoot = apiRoot;
     }
 
-    public void reportPlaybackStatus(String songMid, boolean status, long currentTime, String eventType) {
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private HttpURLConnection connect(String path) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) URI.create(apiRoot + path).toURL().openConnection();
+        connection.setRequestProperty("User-Agent", "MeT-Music_MCPlugin");
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(5000);
+        return connection;
+    }
+
+    private String get(String path) throws IOException {
+        HttpURLConnection connection = connect(path);
+        try {
+            int code = connection.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + code);
+            try (var stream = connection.getInputStream()) {
+                return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private JsonObject getJson(String path) throws IOException {
+        return JsonParser.parseString(get(path)).getAsJsonObject();
+    }
+
+    public void reportPlaybackStatus(String sessionId, MusicPlatform platform, String songId,
+                                     boolean status, long currentTime, String event) {
         JsonObject data = new JsonObject();
-        data.addProperty("event", eventType);
-        data.addProperty("sessionId", MetMusicPlugin.getInstance().getPluginConfig().getSessionId());
+        data.addProperty("event", event);
+        data.addProperty("sessionId", sessionId);
+        data.addProperty("songSource", platform.getSource());
         data.addProperty("userId", (String) null);
-        data.addProperty("songMid", songMid);
+        data.addProperty("songMid", songId);
         data.addProperty("status", status);
         data.addProperty("currentTime", currentTime);
         data.addProperty("systemTime", System.currentTimeMillis());
-
-        JsonObject requestBody = new JsonObject();
-        requestBody.add("data", data);
-
-        MetMusicPlugin.getInstance().getServer().getScheduler().runTaskAsynchronously(MetMusicPlugin.getInstance(), () -> {
+        JsonObject body = new JsonObject();
+        body.add("data", data);
+        reports.execute(() -> {
+            HttpURLConnection connection = null;
             try {
-                URL url = new URL(REPORT_URL);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("User-Agent", USER_AGENT);
-                conn.setDoOutput(true);
-
-                try (OutputStream os = conn.getOutputStream()) {
-                    byte[] input = gson.toJson(requestBody).getBytes(StandardCharsets.UTF_8);
-                    os.write(input, 0, input.length);
+                connection = connect("/api/v1/collect/feedback/mcplugin");
+                connection.setRequestMethod("POST");
+                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                connection.setDoOutput(true);
+                try (var stream = connection.getOutputStream()) {
+                    stream.write(body.toString().getBytes(StandardCharsets.UTF_8));
                 }
-
-                int responseCode = conn.getResponseCode();
-                if (responseCode != HttpURLConnection.HTTP_OK) {
-                    logger.warning("上报播放状态失败，响应码: " + responseCode);
-                }
+                int code = connection.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) logger.warning("上报播放状态失败，HTTP " + code);
+                else try (var stream = connection.getInputStream()) { stream.readAllBytes(); }
             } catch (Exception e) {
-                logger.severe("上报播放状态发生错误: " + e.getMessage());
+                logger.warning("上报播放状态失败: " + e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
             }
         });
     }
 
-    public SongInfo getSongInfo(String mid) {
-        if (songInfoCache.containsKey(mid)) {
-            return songInfoCache.get(mid);
-        }
-
+    public void close() {
+        reports.shutdown();
         try {
-            URL url = new URL(String.format(SONG_URL_API, mid));
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-
-            int responseCode = conn.getResponseCode();
-            if (responseCode == HttpURLConnection.HTTP_OK) {
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    StringBuilder response = new StringBuilder();
-                    while ((line = in.readLine()) != null) {
-                        response.append(line);
-                    }
-                    JsonObject jsonResponse = JsonParser.parseString(response.toString()).getAsJsonObject();
-                    JsonArray dataArray = jsonResponse.getAsJsonArray("data");
-                    if (dataArray != null && dataArray.size() > 0) {
-                        JsonObject trackData = dataArray.get(0).getAsJsonObject();
-                        JsonObject trackInfo = trackData.getAsJsonObject("track_info");
-
-                        // 新增无效歌曲检查
-                        if (trackInfo.get("id").getAsInt() == 0) {
-                            logger.warning("歌曲ID为0，判定为无效歌曲。");
-                            return null;
-                        }
-
-                        String songUrl = trackData.get("url").getAsString();
-                        long durationMillis = trackData.get("time").getAsLong();
-                        String title = trackInfo.get("title").getAsString();
-                        String albumName = trackInfo.getAsJsonObject("album").get("name").getAsString();
-
-                        List<String> singers = new ArrayList<>();
-                        for (var singer : trackInfo.getAsJsonArray("singer")) {
-                            singers.add(singer.getAsJsonObject().get("name").getAsString());
-                        }
-
-                        List<LrcLine> lrcLines = getLyric(mid);
-
-                        SongInfo songInfo = new SongInfo(songUrl, durationMillis, title, singers, albumName, lrcLines);
-                        songInfoCache.put(mid, songInfo);
-                        return songInfo;
-                    }
-                }
-            } else {
-                logger.warning("获取歌曲信息失败，MID: " + mid + ", 响应码: " + responseCode);
-            }
-        } catch (Exception e) {
-            logger.severe("获取歌曲信息发生错误，MID: " + mid + ", 错误: " + e.getMessage());
+            if (!reports.awaitTermination(5, TimeUnit.SECONDS)) reports.shutdownNow();
+        } catch (InterruptedException e) {
+            reports.shutdownNow();
+            Thread.currentThread().interrupt();
         }
-        return null;
     }
 
-    public List<LrcLine> getLyric(String mid) {
-        if (lyricCache.containsKey(mid)) {
-            return lyricCache.get(mid);
-        }
-
-        List<LrcLine> lrcLines = new ArrayList<>();
+    public SongInfo getSongInfo(MusicPlatform platform, String id) {
+        if (!platform.isValidSongId(id)) return null;
         try {
-            URL url = new URL(String.format(LYRIC_API, mid));
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-
-            int responseCode = conn.getResponseCode();
-            if (responseCode == HttpURLConnection.HTTP_OK) {
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = in.readLine()) != null) {
-                        Matcher matcher = lrcPattern.matcher(line);
-                        if (matcher.matches()) {
-                            int minutes = Integer.parseInt(matcher.group(1));
-                            int seconds = Integer.parseInt(matcher.group(2));
-                            int milliseconds = Integer.parseInt(matcher.group(3));
-                            if (matcher.group(3).length() == 2) {
-                                milliseconds *= 10;
-                            }
-                            long timeMillis = minutes * 60 * 1000 + seconds * 1000 + milliseconds;
-                            String lyricText = matcher.group(4).trim();
-                            if (!lyricText.isEmpty()) {
-                                lrcLines.add(new LrcLine(timeMillis, lyricText));
-                            }
-                        }
-                    }
-                }
-            } else {
-                logger.warning("获取LRC歌词失败，MID: " + mid + ", 响应码: " + responseCode);
-            }
-        } catch (Exception e) {
-            logger.severe("获取LRC歌词发生错误，MID: " + mid + ", 错误: " + e.getMessage());
-        }
-        lyricCache.put(mid, lrcLines);
-        return lrcLines;
-    }
-
-    public SearchPage searchSongs(String keyword, int page, int limit) {
-        if (page < 1 || limit < 1) {
-            throw new IllegalArgumentException("page and limit must be positive");
-        }
-        int offset = (page - 1) * limit;
-
-        List<SearchResult> results = new ArrayList<>();
-        int totalCount = 0;
-        try {
-            String encodedKeyword = java.net.URLEncoder.encode(keyword, StandardCharsets.UTF_8.toString());
-            URL url = new URL(String.format(SEARCH_API, encodedKeyword, limit, offset));
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-
-            int responseCode = conn.getResponseCode();
-            if (responseCode == HttpURLConnection.HTTP_OK) {
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    StringBuilder response = new StringBuilder();
-                    while ((line = in.readLine()) != null) {
-                        response.append(line);
-                    }
-                    JsonObject jsonResponse = JsonParser.parseString(response.toString()).getAsJsonObject();
-                    JsonObject resultObject = jsonResponse.getAsJsonObject("result");
-                    JsonArray songsArray = resultObject.getAsJsonArray("songs");
-                    totalCount = resultObject.get("songCount").getAsInt();
-
-                    for (var songJson : songsArray) {
-                        JsonObject song = songJson.getAsJsonObject();
-                        String mid = song.get("id").getAsString();
-                        String name = song.get("name").getAsString();
-                        String albumName = song.getAsJsonObject("al").get("name").getAsString();
-
-                        List<String> singers = new ArrayList<>();
-                        for (var singerJson : song.getAsJsonArray("ar")) {
-                            singers.add(singerJson.getAsJsonObject().get("name").getAsString());
-                        }
-
-                        results.add(new SearchResult(mid, name, singers, albumName));
-                    }
-                }
-            } else {
-                logger.warning("搜索失败，关键字: " + keyword + ", 响应码: " + responseCode);
+            // Playback URLs are temporary; refresh them instead of keeping an indefinite cache.
+            JsonArray items = getJson("/api/web/song/url/v1?id=" + encode(id)
+                    + "&level=" + platform.getLevel() + "&platform=" + platform.getApiName()).getAsJsonArray("data");
+            if (items == null || items.isEmpty()) return null;
+            JsonObject item = items.get(0).getAsJsonObject();
+            JsonObject track = object(item, "track_info");
+            String url = string(item, "url", "");
+            long duration = item.has("time") && !item.get("time").isJsonNull() ? item.get("time").getAsLong() : 0;
+            if (url.isBlank() || duration <= 0 || "0".equals(string(track, "id", ""))) {
+                logger.warning(platform.getDisplayName() + "歌曲不可播放: " + id);
                 return null;
             }
+            url = URI.create(apiRoot + "/").resolve(url).toString();
+            return new SongInfo(url, duration, string(track, "title", "未知歌曲"), singers(track, "singer"),
+                    string(object(track, "album"), "name", "未知专辑"), getLyric(platform, id));
         } catch (Exception e) {
-            logger.severe("搜索发生错误，关键字: " + keyword + ", 错误: " + e.getMessage());
+            logger.warning("获取歌曲失败 (" + platform.getApiName() + ":" + id + "): " + e.getMessage());
             return null;
         }
-
-        return new SearchPage(results, totalCount);
     }
 
-    /**
-     * 获取歌单中的所有歌曲，并进行缓存
-     * @param playlistId 歌单ID
-     * @return 歌单中的歌曲列表
-     */
-    public List<PlaylistSong> getPlaylistSongs(String playlistId) {
-        if (playlistCache.containsKey(playlistId)) {
-            return playlistCache.get(playlistId);
-        }
-
-        List<PlaylistSong> allSongs = new ArrayList<>();
+    public List<LrcLine> getLyric(MusicPlatform platform, String id) {
+        String key = platform.cacheKey(id);
+        List<LrcLine> cached = lyricCache.get(key);
+        if (cached != null) return cached;
         try {
-            // 首先获取歌单详情，得到总歌曲数
-            URL detailUrl = new URL(String.format(PLAYLIST_DETAIL_API, playlistId));
-            HttpURLConnection detailConn = (HttpURLConnection) detailUrl.openConnection();
-            detailConn.setRequestProperty("User-Agent", USER_AGENT);
-            detailConn.setRequestMethod("GET");
-            int detailResponseCode = detailConn.getResponseCode();
-
-            if (detailResponseCode != HttpURLConnection.HTTP_OK) {
-                logger.warning("获取歌单详情失败，ID: " + playlistId + ", 响应码: " + detailResponseCode);
-                return null;
-            }
-
-            String detailResponse = new BufferedReader(new InputStreamReader(detailConn.getInputStream(), StandardCharsets.UTF_8))
-                    .lines().collect(Collectors.joining("\n"));
-            JsonObject detailJson = JsonParser.parseString(detailResponse).getAsJsonObject();
-
-            JsonObject playlistObject = detailJson.getAsJsonObject("playlist");
-            if (playlistObject == null || playlistObject.get("createTime").getAsLong() == 0) {
-                logger.warning("歌单ID " + playlistId + " 无效或不存在。");
-                return null;
-            }
-
-            int totalSongs = detailJson.getAsJsonObject("playlist").get("trackCount").getAsInt();
-            playlistTotalCountCache.put(playlistId, totalSongs);
-
-            // 然后根据总歌曲数获取所有歌曲
-            URL tracksUrl = new URL(String.format(PLAYLIST_TRACKS_API, playlistId, totalSongs, 0));
-            HttpURLConnection tracksConn = (HttpURLConnection) tracksUrl.openConnection();
-            tracksConn.setRequestProperty("User-Agent", USER_AGENT);
-            tracksConn.setRequestMethod("GET");
-            int tracksResponseCode = tracksConn.getResponseCode();
-
-            if (tracksResponseCode == HttpURLConnection.HTTP_OK) {
-                String tracksResponse = new BufferedReader(new InputStreamReader(tracksConn.getInputStream(), StandardCharsets.UTF_8))
-                        .lines().collect(Collectors.joining("\n"));
-                JsonObject tracksJson = JsonParser.parseString(tracksResponse).getAsJsonObject();
-                JsonArray songsArray = tracksJson.getAsJsonArray("songs");
-
-                for (var songJson : songsArray) {
-                    JsonObject song = songJson.getAsJsonObject();
-                    String id = song.get("id").getAsString();
-                    String name = song.get("name").getAsString();
-                    String albumName = song.getAsJsonObject("al").get("name").getAsString();
-
-                    List<String> singers = new ArrayList<>();
-                    for (var singerJson : song.getAsJsonArray("ar")) {
-                        singers.add(singerJson.getAsJsonObject().get("name").getAsString());
-                    }
-
-                    allSongs.add(new PlaylistSong(id, name, singers, albumName));
-                }
-            } else {
-                logger.warning("获取歌单歌曲失败，ID: " + playlistId + ", 响应码: " + tracksResponseCode);
-                return null;
-            }
+            List<LrcLine> lines = parseLyrics(get("/api/v1/lrc?mid=" + encode(id) + "&platform=" + platform.getApiName()));
+            lyricCache.put(key, lines);
+            return lines;
         } catch (Exception e) {
-            logger.severe("获取歌单信息发生错误，ID: " + playlistId + ", 错误: " + e.getMessage());
+            // Do not cache a network failure as permanently missing lyrics.
+            logger.warning("获取歌词失败 (" + key + "): " + e.getMessage());
+            return List.of();
+        }
+    }
+
+    static List<LrcLine> parseLyrics(String text) {
+        List<LrcLine> lines = new ArrayList<>();
+        for (String line : text.split("\\R")) {
+            Matcher matcher = LRC_TIMESTAMP.matcher(line);
+            List<Long> timestamps = new ArrayList<>();
+            int end = 0;
+            while (matcher.find()) {
+                if (!line.substring(end, matcher.start()).isBlank()) break;
+                String fraction = matcher.group(3);
+                long millis = fraction == null ? 0 : Integer.parseInt((fraction + "000").substring(0, 3));
+                timestamps.add(Long.parseLong(matcher.group(1)) * 60000 + Long.parseLong(matcher.group(2)) * 1000 + millis);
+                end = matcher.end();
+            }
+            String lyric = line.substring(end).trim();
+            if (!lyric.isEmpty()) for (long time : timestamps) lines.add(new LrcLine(time, lyric));
+        }
+        lines.sort(Comparator.comparingLong(LrcLine::getTimeMillis));
+        return List.copyOf(lines);
+    }
+
+    public SearchPage searchSongs(MusicPlatform platform, String keyword, int page, int limit) {
+        if (page < 1 || limit < 1 || limit > 30) throw new IllegalArgumentException("Invalid pagination");
+        long offset = (long) (page - 1) * limit;
+        try {
+            JsonObject result = getJson("/api/web/cloudsearch?keywords=" + encode(keyword) + "&limit=" + limit
+                    + "&offset=" + offset + "&type=1&platform=" + platform.getApiName()).getAsJsonObject("result");
+            List<SearchResult> songs = new ArrayList<>();
+            for (JsonElement entry : array(result, "songs")) {
+                JsonObject song = entry.getAsJsonObject();
+                String id = string(song, "id", "");
+                if (!platform.isValidSongId(id)) continue;
+                songs.add(new SearchResult(id, string(song, "name", "未知歌曲"), singers(song, "ar"),
+                        string(object(song, "al"), "name", "未知专辑")));
+            }
+            int count = result.has("songCount") ? result.get("songCount").getAsInt() : 0;
+            return new SearchPage(songs, count);
+        } catch (Exception e) {
+            logger.warning("搜索失败 (" + platform.getApiName() + "): " + e.getMessage());
             return null;
         }
-
-        playlistCache.put(playlistId, allSongs);
-        return allSongs;
     }
 
-    public int getPlaylistTotalCount(String playlistId) {
-        return playlistTotalCountCache.getOrDefault(playlistId, 0);
+    public List<PlaylistSong> getPlaylistSongs(MusicPlatform platform, String id) {
+        String key = platform.cacheKey(id);
+        List<PlaylistSong> cached = playlistCache.get(key);
+        if (cached != null) return cached;
+        try {
+            JsonObject detail = getJson("/api/web/playlist/detail?id=" + encode(id) + "&platform=" + platform.getApiName());
+            JsonObject playlist = object(detail, "playlist");
+            if (!playlist.has("trackCount") || playlist.get("trackCount").isJsonNull()) return null;
+            int total = playlist.get("trackCount").getAsInt();
+            List<PlaylistSong> songs = new ArrayList<>();
+            int offset = 0;
+            while (offset < total) {
+                JsonArray batch = getJson("/api/web/playlist/track/all?id=" + encode(id) + "&limit="
+                        + Math.min(PLAYLIST_BATCH_SIZE, total - offset) + "&offset=" + offset
+                        + "&platform=" + platform.getApiName()).getAsJsonArray("songs");
+                if (batch == null || batch.isEmpty()) break;
+                for (JsonElement entry : batch) {
+                    JsonObject song = entry.getAsJsonObject();
+                    String songId = string(song, "id", "");
+                    if (!platform.isValidSongId(songId)) continue;
+                    songs.add(new PlaylistSong(songId, string(song, "name", "未知歌曲"), singers(song, "ar"),
+                            string(object(song, "al"), "name", "未知专辑")));
+                }
+                offset += batch.size();
+            }
+            List<PlaylistSong> result = List.copyOf(songs);
+            playlistCache.put(key, result);
+            return result;
+        } catch (Exception e) {
+            logger.warning("获取歌单失败 (" + key + "): " + e.getMessage());
+            return null;
+        }
     }
 
+    private static JsonObject object(JsonObject parent, String key) {
+        return parent != null && parent.has(key) && parent.get(key).isJsonObject()
+                ? parent.getAsJsonObject(key) : new JsonObject();
+    }
+
+    private static JsonArray array(JsonObject parent, String key) {
+        return parent != null && parent.has(key) && parent.get(key).isJsonArray()
+                ? parent.getAsJsonArray(key) : new JsonArray();
+    }
+
+    private static String string(JsonObject parent, String key, String fallback) {
+        if (parent == null || !parent.has(key) || parent.get(key).isJsonNull()) return fallback;
+        String value = parent.get(key).getAsString();
+        return value.isBlank() ? fallback : value;
+    }
+
+    private static List<String> singers(JsonObject parent, String key) {
+        List<String> names = new ArrayList<>();
+        for (JsonElement entry : array(parent, key)) {
+            if (entry.isJsonObject()) names.add(string(entry.getAsJsonObject(), "name", "未知歌手"));
+        }
+        return names.isEmpty() ? List.of("未知歌手") : List.copyOf(names);
+    }
 }

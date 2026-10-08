@@ -45,6 +45,8 @@ public class MetMusicPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        if (playbackManager != null) playbackManager.stopMusic();
+        if (apiClient != null) apiClient.close();
         if (bossbarDisplay != null) {
             bossbarDisplay.hideAllBossbars();
         }
@@ -53,7 +55,7 @@ public class MetMusicPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        if (playbackManager.getCurrentSong() != null) {
+        if (playbackManager.isPlaying()) {
             bossbarDisplay.addPlayerToBossbar(event.getPlayer());
         }
     }
