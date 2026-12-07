@@ -1,16 +1,13 @@
 package top.met6.metmusic.command;
 
-import net.md_5.bungee.api.chat.ClickEvent;
-import net.md_5.bungee.api.chat.ComponentBuilder;
-import net.md_5.bungee.api.chat.HoverEvent;
-import net.md_5.bungee.api.chat.TextComponent;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
-import org.bukkit.command.CommandSender;
-import org.bukkit.command.TabCompleter;
-import org.bukkit.entity.Player;
-import top.met6.metmusic.MetMusicPlugin;
+import top.met6.metmusic.api.ApiClient;
+import top.met6.metmusic.bossbar.LyricBossbarDisplay;
+import top.met6.metmusic.config.PluginConfig;
 import top.met6.metmusic.data.PlaylistSong;
+import top.met6.metmusic.platform.MusicMessage;
+import top.met6.metmusic.platform.MusicMessage.Action;
+import top.met6.metmusic.platform.MusicPlayer;
+import top.met6.metmusic.platform.MusicServer;
 import top.met6.metmusic.data.MusicPlatform;
 import top.met6.metmusic.data.SongInfo;
 import top.met6.metmusic.data.SearchResult;
@@ -26,9 +23,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-public class MusicCommand implements CommandExecutor, TabCompleter {
+public class MusicCommand {
 
-    private final MetMusicPlugin plugin;
+    private final MusicServer server;
+    private final ApiClient api;
+    private final PluginConfig config;
+    private final MusicPlaybackManager playbackManager;
+    private final LyricBossbarDisplay bossbar;
     private static final int SONGS_PER_PAGE = 10;
     private static final int SEARCH_RESULTS_PER_PAGE = 10;
     private final Map<UUID, SearchSession> searchSessions = new ConcurrentHashMap<>();
@@ -45,20 +46,16 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         }
     }
 
-    public MusicCommand(MetMusicPlugin plugin) {
-        this.plugin = plugin;
+    public MusicCommand(MusicServer server, ApiClient api, PluginConfig config,
+                        MusicPlaybackManager playbackManager, LyricBossbarDisplay bossbar) {
+        this.server = server;
+        this.api = api;
+        this.config = config;
+        this.playbackManager = playbackManager;
+        this.bossbar = bossbar;
     }
 
-    @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!(sender instanceof Player)) {
-            sender.sendMessage("§c只有玩家才能使用此命令！");
-            return true;
-        }
-
-        Player player = (Player) sender;
-        MusicPlaybackManager playbackManager = plugin.getPlaybackManager();
-
+    public boolean execute(MusicPlayer player, String[] args) {
         if (args.length == 0 || args[0].equalsIgnoreCase("帮助") || args[0].equalsIgnoreCase("help")) {
             sendHelpMessage(player);
             return true;
@@ -124,7 +121,7 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
                 }
                 break;
             case "setbossbar":
-                plugin.getBossbarDisplay().togglePlayerBossbar(player);
+                bossbar.togglePlayerBossbar(player);
                 break;
             case "sid":
                 sendSessionInfo(player);
@@ -218,27 +215,27 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
-    private void addAndPlay(Player player, MusicPlatform platform, String id) {
+    private void addAndPlay(MusicPlayer player, MusicPlatform platform, String id) {
         if (!platform.isValidSongId(id)) {
             player.sendMessage("§c无效的歌曲ID，网易云ID必须是数字，QQ MID必须是字母或数字。");
             return;
         }
         player.sendMessage("§a正在获取歌曲信息，请稍候...");
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-            SongInfo info = plugin.getApiClient().getSongInfo(platform, id);
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
-                SongData song = plugin.getPlaybackManager().addSongToPlaylist(player.getName(), platform, id, info);
+        server.executeAsync(() -> {
+            SongInfo info = api.getSongInfo(platform, id);
+            server.execute(() -> {
+                SongData song = playbackManager.addSongToPlaylist(player.getName(), platform, id, info);
                 if (song == null) {
                     player.sendMessage("§c播放队列添加失败，歌曲不可播放或已在队列中。");
                     return;
                 }
-                plugin.getPlaybackManager().checkAndStartPlayback();
+                playbackManager.checkAndStartPlayback();
                 player.sendMessage("§a已将歌曲 §e" + song.getFormattedTitle() + "§a 添加到播放队列。");
             });
         });
     }
 
-    private void sendHelpMessage(Player player) {
+    private void sendHelpMessage(MusicPlayer player) {
         player.sendMessage("§e--- MeT-Music 帮助 ---");
         player.sendMessage("§6/mmusic qq playmid <mid>§f: 播放QQ音乐歌曲");
         player.sendMessage("§6/mmusic netease playid <id>§f: 播放网易云音乐歌曲");
@@ -254,38 +251,32 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         player.sendMessage("§6/mmusic songinfo§f: 查看当前歌曲信息");
         player.sendMessage("§6/mmusic setbossbar§f: 切换歌词 Bossbar 的显示状态");
         player.sendMessage("§6/mmusic sid§f: 查看当前播放器 SID 和链接");
-        TextComponent openPlayer = new TextComponent("§n§b点击打开播放器");
-        openPlayer.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, plugin.getPluginConfig().getPlayerUrl()));
-        openPlayer.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击在浏览器中打开播放器").create()));
-        player.spigot().sendMessage(openPlayer);
+        player.sendMessage(MusicMessage.link("§n§b点击打开播放器", Action.OPEN_URL,
+                config.getPlayerUrl(), "§a点击在浏览器中打开播放器"));
         player.sendMessage("§e--------------------");
     }
 
-    private void sendSessionInfo(Player player) {
-        String sid = plugin.getPluginConfig().getSessionId();
-        String playerUrl = plugin.getPluginConfig().getPlayerUrl();
+    private void sendSessionInfo(MusicPlayer player) {
+        String sid = config.getSessionId();
+        String playerUrl = config.getPlayerUrl();
 
         player.sendMessage("§e--- MeT-Music 播放器 ---");
-        TextComponent sidComponent = new TextComponent("§fSID: §b" + sid);
-        sidComponent.setClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, sid));
-        sidComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击复制 SID").create()));
-        player.spigot().sendMessage(sidComponent);
+        player.sendMessage(MusicMessage.link("§fSID: §b" + sid, Action.COPY_TO_CLIPBOARD,
+                sid, "§a点击复制 SID"));
 
-        TextComponent linkComponent = new TextComponent("§f播放器链接: §n§b" + playerUrl);
-        linkComponent.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, playerUrl));
-        linkComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击在浏览器中打开播放器").create()));
-        player.spigot().sendMessage(linkComponent);
+        player.sendMessage(MusicMessage.link("§f播放器链接: §n§b" + playerUrl, Action.OPEN_URL,
+                playerUrl, "§a点击在浏览器中打开播放器"));
         player.sendMessage("§e-----------------------");
     }
 
-    private void searchAndDisplay(Player player, MusicPlatform platform, String keyword, int page) {
+    private void searchAndDisplay(MusicPlayer player, MusicPlatform platform, String keyword, int page) {
         player.sendMessage("§a正在搜索歌曲: " + keyword + "...");
 
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-            SearchPage searchPage = plugin.getApiClient().searchSongs(platform, keyword, page, SEARCH_RESULTS_PER_PAGE);
+        server.executeAsync(() -> {
+            SearchPage searchPage = api.searchSongs(platform, keyword, page, SEARCH_RESULTS_PER_PAGE);
 
             if (searchPage == null) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c搜索失败，请稍后重试。"));
+                server.execute(() -> player.sendMessage("§c搜索失败，请稍后重试。"));
                 return;
             }
 
@@ -294,46 +285,40 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
             int totalPages = (int) Math.ceil((double) totalCount / SEARCH_RESULTS_PER_PAGE);
 
             if (totalCount == 0) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c未找到相关歌曲。"));
+                server.execute(() -> player.sendMessage("§c未找到相关歌曲。"));
                 return;
             }
             if (page > totalPages || results.isEmpty()) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c页码超出范围。总页数为: " + totalPages));
+                server.execute(() -> player.sendMessage("§c页码超出范围。总页数为: " + totalPages));
                 return;
             }
 
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
+            server.execute(() -> {
                 searchSessions.put(player.getUniqueId(), new SearchSession(platform, page, results));
                 player.sendMessage("§6--- " + platform.getDisplayName() + " 搜索结果 (第 " + page + " / " + totalPages + " 页) ---");
                 for (int i = 0; i < results.size(); i++) {
                     SearchResult result = results.get(i);
-                    TextComponent songComponent = new TextComponent("§f" + ((page - 1) * SEARCH_RESULTS_PER_PAGE + i + 1) + ". §e" + result.getFormattedTitle());
-                    songComponent.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " " + platform.getPlayCommand() + " " + result.getMid()));
-                    songComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击添加到播放队列").create()));
-                    player.spigot().sendMessage(songComponent);
+                    player.sendMessage(MusicMessage.link("§f" + ((page - 1) * SEARCH_RESULTS_PER_PAGE + i + 1) + ". §e" + result.getFormattedTitle(), Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " " + platform.getPlayCommand() + " " + result.getMid(), "§a点击添加到播放队列"));
                 }
 
-                TextComponent navigation = new TextComponent("");
+                MusicMessage navigation = new MusicMessage();
                 if (page > 1) {
-                    TextComponent prev = new TextComponent("§a[上一页]");
-                    prev.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " search " + keyword + " " + (page - 1)));
-                    prev.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看上一页").create()));
-                    navigation.addExtra(prev);
+                    navigation.add("§a[上一页]", Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " search " + keyword + " " + (page - 1), "§a点击查看上一页");
                 }
 
                 if (page > 1 && page < totalPages) {
-                    navigation.addExtra(" §7| ");
+                    navigation.add(" §7| ");
                 }
 
                 if (page < totalPages) {
-                    TextComponent next = new TextComponent("§a[下一页]");
-                    next.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " search " + keyword + " " + (page + 1)));
-                    next.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看下一页").create()));
-                    navigation.addExtra(next);
+                    navigation.add("§a[下一页]", Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " search " + keyword + " " + (page + 1), "§a点击查看下一页");
                 }
 
                 if (page > 1 || page < totalPages) {
-                    player.spigot().sendMessage(navigation);
+                    player.sendMessage(navigation);
                 }
 
                 player.sendMessage("§6--------------------");
@@ -341,14 +326,14 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         });
     }
 
-    private void displaySonglist(Player player, MusicPlatform platform, String tid, int page) {
+    private void displaySonglist(MusicPlayer player, MusicPlatform platform, String tid, int page) {
         player.sendMessage("§a正在获取歌单信息，请稍候...");
 
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-            List<PlaylistSong> songs = plugin.getApiClient().getPlaylistSongs(platform, tid);
+        server.executeAsync(() -> {
+            List<PlaylistSong> songs = api.getPlaylistSongs(platform, tid);
 
             if (songs == null || songs.isEmpty()) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c获取歌单失败或歌单为空。"));
+                server.execute(() -> player.sendMessage("§c获取歌单失败或歌单为空。"));
                 return;
             }
 
@@ -356,44 +341,38 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
             int totalPages = (int) Math.ceil((double) totalSongs / SONGS_PER_PAGE);
 
             if (page < 1 || page > totalPages) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c页码超出范围。总页数为: " + totalPages));
+                server.execute(() -> player.sendMessage("§c页码超出范围。总页数为: " + totalPages));
                 return;
             }
 
             int startIndex = (page - 1) * SONGS_PER_PAGE;
             int endIndex = Math.min(startIndex + SONGS_PER_PAGE, totalSongs);
 
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
+            server.execute(() -> {
                 player.sendMessage("§6--- " + platform.getDisplayName() + " 歌单歌曲 (第 " + page + " / " + totalPages + " 页) ---");
                 for (int i = startIndex; i < endIndex; i++) {
                     PlaylistSong song = songs.get(i);
-                    TextComponent songComponent = new TextComponent("§f" + (i + 1) + ". §e" + song.getFormattedTitle());
-                    songComponent.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " " + platform.getPlayCommand() + " " + song.getId()));
-                    songComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击添加到播放队列").create()));
-                    player.spigot().sendMessage(songComponent);
+                    player.sendMessage(MusicMessage.link("§f" + (i + 1) + ". §e" + song.getFormattedTitle(), Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " " + platform.getPlayCommand() + " " + song.getId(), "§a点击添加到播放队列"));
                 }
 
-                TextComponent navigation = new TextComponent("");
+                MusicMessage navigation = new MusicMessage();
                 if (page > 1) {
-                    TextComponent prev = new TextComponent("§a[上一页]");
-                    prev.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " songlist " + tid + " " + (page - 1)));
-                    prev.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看上一页").create()));
-                    navigation.addExtra(prev);
+                    navigation.add("§a[上一页]", Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " songlist " + tid + " " + (page - 1), "§a点击查看上一页");
                 }
 
                 if (page > 1 && page < totalPages) {
-                    navigation.addExtra(" §7| ");
+                    navigation.add(" §7| ");
                 }
 
                 if (page < totalPages) {
-                    TextComponent next = new TextComponent("§a[下一页]");
-                    next.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic " + platform.getApiName() + " songlist " + tid + " " + (page + 1)));
-                    next.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看下一页").create()));
-                    navigation.addExtra(next);
+                    navigation.add("§a[下一页]", Action.RUN_COMMAND,
+                            "/mmusic " + platform.getApiName() + " songlist " + tid + " " + (page + 1), "§a点击查看下一页");
                 }
 
                 if (page <= totalPages) {
-                    player.spigot().sendMessage(navigation);
+                    player.sendMessage(navigation);
                 }
 
                 player.sendMessage("§6--------------------");
@@ -401,24 +380,24 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         });
     }
 
-    private void playSongFromPlaylist(Player player, MusicPlatform platform, String tid, int index) {
+    private void playSongFromPlaylist(MusicPlayer player, MusicPlatform platform, String tid, int index) {
         player.sendMessage("§a正在获取歌单信息，请稍候...");
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-            List<PlaylistSong> songs = plugin.getApiClient().getPlaylistSongs(platform, tid);
+        server.executeAsync(() -> {
+            List<PlaylistSong> songs = api.getPlaylistSongs(platform, tid);
             if (songs == null || songs.isEmpty()) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c获取歌单失败或歌单为空。"));
+                server.execute(() -> player.sendMessage("§c获取歌单失败或歌单为空。"));
                 return;
             }
             if (index < 1 || index > songs.size()) {
-                plugin.getServer().getScheduler().runTask(plugin, () -> player.sendMessage("§c序号超出范围。请输入 1 到 " + songs.size() + " 之间的整数。"));
+                server.execute(() -> player.sendMessage("§c序号超出范围。请输入 1 到 " + songs.size() + " 之间的整数。"));
                 return;
             }
             PlaylistSong songToPlay = songs.get(index - 1);
-            plugin.getServer().getScheduler().runTask(plugin, () -> addAndPlay(player, platform, songToPlay.getId()));
+            server.execute(() -> addAndPlay(player, platform, songToPlay.getId()));
         });
     }
 
-    private void playSongFromSearch(Player player, int index) {
+    private void playSongFromSearch(MusicPlayer player, int index) {
         player.sendMessage("§a正在获取搜索结果，请稍候...");
         SearchSession session = searchSessions.get(player.getUniqueId());
         if (session == null || session.results.isEmpty()) {
@@ -435,8 +414,8 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         addAndPlay(player, session.platform, songToPlay.getMid());
     }
 
-    private void displaySongInfo(Player player) {
-        SongData currentSong = plugin.getPlaybackManager().getCurrentSong();
+    private void displaySongInfo(MusicPlayer player) {
+        SongData currentSong = playbackManager.getCurrentSong();
         if (currentSong == null) {
             player.sendMessage("§c当前没有播放音乐。");
         } else {
@@ -451,8 +430,8 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         }
     }
 
-    private void displayPlaylist(Player player, int page) {
-        List<SongData> playlist = plugin.getPlaybackManager().getPlaylist();
+    private void displayPlaylist(MusicPlayer player, int page) {
+        List<SongData> playlist = playbackManager.getPlaylist();
         int totalSongs = playlist.size();
         int totalPages = (int) Math.ceil((double) totalSongs / SONGS_PER_PAGE);
 
@@ -470,43 +449,38 @@ public class MusicCommand implements CommandExecutor, TabCompleter {
         int endIndex = Math.min(startIndex + SONGS_PER_PAGE, totalSongs);
 
         player.sendMessage("§6--- 播放队列 (第 " + page + " / " + totalPages + " 页) ---");
-        SongData currentSong = plugin.getPlaybackManager().getCurrentSong();
+        SongData currentSong = playbackManager.getCurrentSong();
         for (int i = startIndex; i < endIndex; i++) {
             SongData song = playlist.get(i);
             String isCurrent = (song.equals(currentSong)) ? "§a[当前] " : "";
             // 移除歌曲点击功能
-            TextComponent songComponent = new TextComponent(isCurrent + "§f" + (i + 1) + ". §e" + song.getFormattedTitle() + " §7[" + song.getPlatform().getDisplayName() + "] (由 " + song.getPlayerName() + " 添加)");
-            player.spigot().sendMessage(songComponent);
+            player.sendMessage(isCurrent + "§f" + (i + 1) + ". §e" + song.getFormattedTitle() + " §7[" + song.getPlatform().getDisplayName() + "] (由 " + song.getPlayerName() + " 添加)");
         }
 
-        TextComponent navigation = new TextComponent("");
+        MusicMessage navigation = new MusicMessage();
         if (page > 1) {
-            TextComponent prev = new TextComponent("§a[上一页]");
-            prev.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic playlist " + (page - 1)));
-            prev.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看上一页").create()));
-            navigation.addExtra(prev);
+            navigation.add("§a[上一页]", Action.RUN_COMMAND,
+                    "/mmusic playlist " + (page - 1), "§a点击查看上一页");
         }
 
         if (page > 1 && page < totalPages) {
-            navigation.addExtra(" §7| ");
+            navigation.add(" §7| ");
         }
 
         if (page < totalPages) {
-            TextComponent next = new TextComponent("§a[下一页]");
-            next.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mmusic playlist " + (page + 1)));
-            next.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder("§a点击查看下一页").create()));
-            navigation.addExtra(next);
+            navigation.add("§a[下一页]", Action.RUN_COMMAND,
+                    "/mmusic playlist " + (page + 1), "§a点击查看下一页");
         }
 
         if (page > 1 || page < totalPages) {
-            player.spigot().sendMessage(navigation);
+            player.sendMessage(navigation);
         }
 
         player.sendMessage("§6--------------------");
     }
 
-    @Override
-    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+    public List<String> suggest(String[] args) {
+        if (args.length == 0) return List.of();
         List<String> options = Collections.emptyList();
         if (args.length == 1) {
             options = List.of("help", "sid", "qq", "netease", "play", "pause", "setseek", "setbossbar",

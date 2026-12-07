@@ -2,7 +2,7 @@
 
 > 仅供学习交流使用，严禁大规模宣传本项目，若流量过大，将考虑限制使用。
 
-一个基于 Paper 的 Minecraft 服务器点歌、共享播放队列与歌词展示插件。插件在服务端模拟播放进度并同步状态，本身不向 Minecraft 客户端推送真实音频。
+适用于 Paper 和 Fabric 的 Minecraft 服务端点歌、共享播放队列与歌词展示项目。服务端同步播放状态，音频由网页播放器播放。
 
 ![效果展示](.github/images/img1.png)
 
@@ -18,17 +18,16 @@
 
 - 此插件不负责向 Minecraft 客户端播放音频。玩家可通过 `/mmusic sid` 打开配置的网页播放器，并使用同一 SID 接收播放状态。
 
-## 兼容性与运行环境
-- **服务器内核**：建议 Paper 1.20.x（`compileOnly io.papermc.paper:paper-api:1.20.1`，`api-version: 1.16` 对常见 Spigot/Paper 有较好兼容）
-- **Java 版本**：Java 17（已在 `build.gradle` 设置 `sourceCompatibility/targetCompatibility`）
+## 兼容性与安装
 
-## 安装与快速开始
-1. 从 Releases 下载或自行构建插件 jar。
-2. 将 jar 放入服务器 `plugins/` 目录。
-3. 启动服务器，插件会在 `plugins/MeT-Music/` 生成配置并分配 `sid`。
-4. 进入游戏使用主命令 `/mmusic`（别名 `/music`）。
+| 服务端 | 运行环境 | 安装文件 | 配置文件 |
+| --- | --- | --- | --- |
+| Paper 1.20.x | Java 17 或更新版本 | 把 `metmusic-1.7-paper.jar` 放入 `plugins/` | `plugins/MeT-Music/config.yml` |
+| Minecraft 26.3 Fabric | Java 25、Fabric Loader 0.20.1 或更新版本、与 26.3 兼容的 Fabric API | 把 `metmusic-1.7-fabric-26.3.jar` 放入 `mods/` | `config/metmusic/config.yml` |
 
-> 仅玩家可执行指令；控制台不可执行（见 `MusicCommand.onCommand()`）。
+玩家使用原版客户端即可。启动服务器后，在游戏内使用 `/mmusic` 或 `/music`。控制台不能执行点歌命令。
+
+从 Paper 迁移时，可以把原来的 `config.yml` 放到 Fabric 的配置路径来保留 SID 和播放器地址。如果 Fabric 配置尚未生成，服务端会尝试从原插件路径导入。
 
 ## 指令与用法
 主命令：`/mmusic`（别名：`/music`）
@@ -70,7 +69,7 @@ Tab 补全：提供一级命令和对应平台子命令，按输入前缀过滤�
 搜索、歌单和直接点歌必须指定 `qq` 或 `netease`；旧的无平台命令会提示新用法。播放、暂停、下一首等控制命令保持不变，作用于全服混合队列。相同平台、相同 ID 不重复入队，不同平台的同名 ID 可以共存。暂停时使用 `setseek` 保持暂停。
 
 ## 配置
-- 路径：`plugins/MeT-Music/config.yml`
+- Paper 使用 `plugins/MeT-Music/config.yml`，Fabric 使用 `config/metmusic/config.yml`。
 - 首次启动自动写入：
   ```yml
   sid: <自动生成的UUID>
@@ -105,42 +104,22 @@ Tab 补全：提供一级命令和对应平台子命令，按输入前缀过滤�
 如需停用上报或更换接口，请修改源码常量并自行构建。
 
 ## 构建与开发
-本仓库已包含 Gradle Wrapper。
 
-- **构建**
-  ```bash
-  ./gradlew build
-  ```
-  `build` 包含回归测试；单独运行测试可使用 `./gradlew test`。测试使用本地模拟 HTTP 接口和 Bukkit mock，不上报线上播放状态。
+用 JDK 25 运行仓库自带的 Gradle Wrapper。
 
-  产物位于 `build/libs/*.jar`
+```bash
+./gradlew build
+```
 
-- **本地测试运行**（需准备 Paper 服务端）
-  `build.gradle` 使用了 `xyz.jpenilla.run-paper`：
-  ```groovy
-  tasks {
-      runServer {
-          minecraftVersion("1.20")
-      }
-  }
-  ```
-  启动本地测试服务端：
-  ```bash
-  ./gradlew runServer
-  ```
-
-- **主要源码结构**
-  - 插件主类：`src/main/java/top/met6/metmusic/MetMusicPlugin.java`
-  - 指令处理：`src/main/java/top/met6/metmusic/command/MusicCommand.java`
-  - 播放管理：`src/main/java/top/met6/metmusic/manager/MusicPlaybackManager.java`
-  - 歌词 BossBar：`src/main/java/top/met6/metmusic/bossbar/LyricBossbarDisplay.java`
-  - 对外 API：`src/main/java/top/met6/metmusic/api/ApiClient.java`
-  - 数据模型：`src/main/java/top/met6/metmusic/data/`
-  - 插件清单：`src/main/resources/plugin.yml`（主命令 `mmusic`；别名 `music`）
+- Paper 插件在 `build/libs/`，编译目标为 Java 17。
+- Fabric 模组在 `fabric/build/libs/`，编译目标为 Java 25。
+- 搜索、队列、歌词和上报逻辑共用 `src/main/java/`。平台入口分别在 `src/paper/java/` 与 `fabric/src/main/java/`。
+- `./gradlew test` 运行回归测试。测试使用本地模拟 HTTP 接口，不会向线上播放器上报状态。
+- 本地服务端可用 `./gradlew runServer`（Paper）或 `./gradlew :fabric:runServer`（Fabric）启动。
 
 ## 贡献指南
 - **讨论与问题**：请先在 Issues 中搜索，若没有重复再新建，附上详细复现步骤与日志。
-- **开发环境**：JDK 17，推荐使用 IntelliJ IDEA。编码 UTF-8。
+- **开发环境**：JDK 25，推荐使用 IntelliJ IDEA。编码 UTF-8。
 - **分支策略**：
   - 功能分支：`feature/<short-desc>`
   - 修复分支：`fix/<short-desc>`

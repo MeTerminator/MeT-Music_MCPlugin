@@ -1,18 +1,19 @@
 package top.met6.metmusic.command;
 
-import org.bukkit.Server;
-import org.bukkit.command.Command;
-import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitScheduler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import top.met6.metmusic.MetMusicPlugin;
+import org.mockito.ArgumentCaptor;
 import top.met6.metmusic.api.ApiClient;
 import top.met6.metmusic.data.MusicPlatform;
 import top.met6.metmusic.data.PlaylistSong;
 import top.met6.metmusic.data.SearchPage;
 import top.met6.metmusic.data.SearchResult;
 import top.met6.metmusic.manager.MusicPlaybackManager;
+import top.met6.metmusic.bossbar.LyricBossbarDisplay;
+import top.met6.metmusic.config.PluginConfig;
+import top.met6.metmusic.platform.MusicMessage;
+import top.met6.metmusic.platform.MusicPlayer;
+import top.met6.metmusic.platform.MusicServer;
 
 import java.util.List;
 import java.util.UUID;
@@ -22,35 +23,27 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class MusicCommandTest {
-    Player player;
+    MusicPlayer player;
     ApiClient api;
     MusicPlaybackManager manager;
     MusicCommand commands;
-    Command command;
 
     @BeforeEach void setup() {
-        MetMusicPlugin plugin = mock(MetMusicPlugin.class);
-        Server server = mock(Server.class);
-        BukkitScheduler scheduler = mock(BukkitScheduler.class);
-        when(plugin.getServer()).thenReturn(server);
-        when(server.getScheduler()).thenReturn(scheduler);
-        doAnswer(invocation -> { invocation.getArgument(1, Runnable.class).run(); return null; })
-                .when(scheduler).runTaskAsynchronously(eq(plugin), any(Runnable.class));
-        doAnswer(invocation -> { invocation.getArgument(1, Runnable.class).run(); return null; })
-                .when(scheduler).runTask(eq(plugin), any(Runnable.class));
+        var server = mock(MusicServer.class);
+        doAnswer(invocation -> { invocation.getArgument(0, Runnable.class).run(); return null; })
+                .when(server).executeAsync(any(Runnable.class));
+        doAnswer(invocation -> { invocation.getArgument(0, Runnable.class).run(); return null; })
+                .when(server).execute(any(Runnable.class));
         api = mock(ApiClient.class);
         manager = mock(MusicPlaybackManager.class);
-        when(plugin.getApiClient()).thenReturn(api);
-        when(plugin.getPlaybackManager()).thenReturn(manager);
-        player = mock(Player.class);
+        player = mock(MusicPlayer.class);
         when(player.getName()).thenReturn("player");
         when(player.getUniqueId()).thenReturn(UUID.randomUUID());
-        when(player.spigot()).thenReturn(mock(Player.Spigot.class));
-        commands = new MusicCommand(plugin);
-        command = mock(Command.class);
+        commands = new MusicCommand(server, api, new PluginConfig("test", null), manager,
+                mock(LyricBossbarDisplay.class));
     }
 
-    void run(String... args) { assertTrue(commands.onCommand(player, command, "mmusic", args)); }
+    void run(String... args) { assertTrue(commands.execute(player, args)); }
 
     @Test void explicitPlatformPlayCommandsFetchCorrectProvider() {
         run("qq", "playmid", "abc123");
@@ -84,9 +77,9 @@ class MusicCommandTest {
         when(api.searchSongs(any(), anyString(), anyInt(), anyInt())).thenReturn(new SearchPage(
                 List.of(new SearchResult("123", "song", List.of("singer"), "album")), 1));
         run("netease", "search", "keyword");
-        Player other = mock(Player.class);
+        MusicPlayer other = mock(MusicPlayer.class);
         when(other.getUniqueId()).thenReturn(UUID.randomUUID());
-        commands.onCommand(other, command, "mmusic", new String[]{"playsearch", "1"});
+        commands.execute(other, new String[]{"playsearch", "1"});
         verify(api, never()).getSongInfo(any(), anyString());
     }
 
@@ -97,9 +90,21 @@ class MusicCommandTest {
         verify(api).getSongInfo(MusicPlatform.NETEASE, "123");
     }
 
+    @Test void sessionInfoProvidesSeparateClipboardAndPlayerActions() {
+        run("sid");
+        var messages = ArgumentCaptor.forClass(MusicMessage.class);
+        verify(player, times(2)).sendMessage(messages.capture());
+        var copy = messages.getAllValues().get(0).parts().get(0);
+        var open = messages.getAllValues().get(1).parts().get(0);
+        assertEquals(MusicMessage.Action.COPY_TO_CLIPBOARD, copy.action());
+        assertEquals("test", copy.value());
+        assertEquals(MusicMessage.Action.OPEN_URL, open.action());
+        assertEquals(PluginConfig.DEFAULT_PLAYER_URL.replace("{sid}", "test"), open.value());
+    }
+
     @Test void tabCompletionOffersOnlyCommandsForTheSelectedPlatform() {
-        assertEquals(List.of("playmid", "playsonglist"), commands.onTabComplete(player, command, "mmusic", new String[]{"qq", "play"}));
-        assertEquals(List.of("playid", "playsonglist"), commands.onTabComplete(player, command, "mmusic", new String[]{"netease", "play"}));
-        assertEquals(List.of("netease", "next"), commands.onTabComplete(player, command, "mmusic", new String[]{"ne"}));
+        assertEquals(List.of("playmid", "playsonglist"), commands.suggest(new String[]{"qq", "play"}));
+        assertEquals(List.of("playid", "playsonglist"), commands.suggest(new String[]{"netease", "play"}));
+        assertEquals(List.of("netease", "next"), commands.suggest(new String[]{"ne"}));
     }
 }
