@@ -1,6 +1,5 @@
 package top.met6.metmusic.fabric;
 
-import net.minecraft.commands.arguments.StringArgument;
 import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -10,6 +9,8 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import top.met6.metmusic.MusicService;
 import top.met6.metmusic.fabric.FabricMusicServer.FabricPlayer;
 
@@ -58,13 +59,13 @@ public final class MetMusicMod implements DedicatedServerModInitializer {
                         .executes(context -> execute(context, new String[0]))
                         .then(Commands.argument("args", StringArgument.greedyString())
                                 .executes(context -> execute(context, args(StringArgument.getString(context, "args"))))
-                                .suggests((context, builder) -> {
+                                .suggests(SuggestionProviders.serverOnly((server, context, builder) -> {
                                     if (music == null) return builder.buildFuture();
                                     String input = builder.getRemaining();
                                     var token = builder.createOffset(builder.getStart() + input.lastIndexOf(' ') + 1);
                                     music.commands.suggest(input.split(" +", -1)).forEach(token::suggest);
                                     return token.buildFuture();
-                                })));
+                                }))));
             }
         });
     }
