@@ -23,7 +23,7 @@
 | 服务端 | 运行环境 | 安装文件 | 配置文件 |
 | --- | --- | --- | --- |
 | Paper 1.20.x | Java 17 或更新版本 | 把 `metmusic-1.7-paper.jar` 放入 `plugins/` | `plugins/MeT-Music/config.yml` |
-| Minecraft 26.3 Fabric | Java 25、Fabric Loader 0.20.1 或更新版本、与 26.3 兼容的 Fabric API | 把 `metmusic-1.7-fabric-26.3.jar` 放入 `mods/` | `config/metmusic/config.yml` |
+| Minecraft 26.4 Fabric | Java 25、Fabric Loader 0.20.1 或更新版本、与 26.4 兼容的 Fabric API | 把 `metmusic-1.7-fabric-26.4.jar` 放入 `mods/` | `config/metmusic/config.yml` |
 
 玩家使用原版客户端即可。启动服务器后，在游戏内使用 `/mmusic` 或 `/music`。控制台不能执行点歌命令。
 
