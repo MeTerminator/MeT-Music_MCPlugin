@@ -1,6 +1,6 @@
 package top.met6.metmusic.fabric;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.commands.arguments.StringArgument;
 import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -56,8 +56,8 @@ public final class MetMusicMod implements DedicatedServerModInitializer {
             for (String root : new String[]{"mmusic", "music"}) {
                 dispatcher.register(Commands.literal(root)
                         .executes(context -> execute(context, new String[0]))
-                        .then(Commands.argument("args", StringArgumentType.greedyString())
-                                .executes(context -> execute(context, args(StringArgumentType.getString(context, "args"))))
+                        .then(Commands.argument("args", StringArgument.greedyString())
+                                .executes(context -> execute(context, args(StringArgument.getString(context, "args"))))
                                 .suggests((context, builder) -> {
                                     if (music == null) return builder.buildFuture();
                                     String input = builder.getRemaining();
